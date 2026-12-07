@@ -13,6 +13,10 @@ class TestUserSeeder extends Seeder
      */
     public function run(): void
     {
+        if (! app()->environment('local', 'testing')) {
+            throw new \RuntimeException('Test accounts can only be seeded locally or in tests.');
+        }
+
         User::query()->updateOrCreate(
             ['email' => 'user@ludexora.live'],
             [
