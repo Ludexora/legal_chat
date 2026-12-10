@@ -10,21 +10,45 @@
         marked.setOptions({ breaks: true });
     }
 
-    function chatInterface({ initialChats, storeUrl, csrfToken, initialSessionId }) {
+    function chatInterface({ initialChats, storeUrl, csrfToken, initialSessionId, initialError }) {
         return {
             chats: initialChats ?? [],
             draftMessage: '',
             loading: false,
-            errorMessage: '',
+            errorMessage: initialError ?? '',
             currentSessionId: initialSessionId ?? '',
+            contextMode: 'light',
 
             init() {
+                try {
+                    this.contextMode = localStorage.getItem('ludexora-context-mode') === 'advanced' ? 'advanced' : 'light';
+                } catch {}
                 this.scrollToBottom();
                 this.$watch('draftMessage', () => this.autoGrow());
             },
 
             get isNewChat() {
                 return this.chats.length === 0 && !this.loading;
+            },
+
+            // Short note on what evidence really reached the model (requested mode is shown separately).
+            contextNote(chat) {
+                if (chat.route === 'structural') return 'Database count';
+                if (chat.context_status === 'no_evidence') return 'No relevant evidence found';
+                if (chat.executed_mode === 'advanced_fallback') return 'Expansion failed: used retrieved chunks';
+                if (chat.executed_mode === 'advanced_partial') return 'Partial expansion';
+                if (chat.context_status === 'reduced') return 'Evidence trimmed to fit';
+                // Rows saved before executed_mode existed.
+                if (['fallback', 'partial'].includes(chat.context_status)) return 'Reduced evidence';
+                if (chat.context_status === 'indexed_only') return 'Indexed evidence only';
+                return '';
+            },
+
+            setContextMode(mode) {
+                this.contextMode = mode;
+                try {
+                    localStorage.setItem('ludexora-context-mode', mode);
+                } catch {}
             },
 
             autoGrow() {
@@ -42,7 +66,8 @@
 
                 // Optimistic: show user message immediately
                 const idx = this.chats.length;
-                this.chats.push({ user_message: message, ai_response: '', typing: false });
+                const selectedMode = this.contextMode;
+                this.chats.push({ user_message: message, ai_response: '', typing: false, context_mode: selectedMode });
                 this.draftMessage = '';
                 if (this.$refs.messageInput) this.$refs.messageInput.style.height = 'auto';
                 this.loading = true;
@@ -52,6 +77,7 @@
                 const formData = new FormData();
                 formData.append('message', message);
                 formData.append('session_id', this.currentSessionId);
+                formData.append('context_mode', selectedMode);
 
                 const controller = new AbortController();
                 const timeoutId = setTimeout(() => controller.abort(), 90000);
@@ -70,10 +96,21 @@
 
                     clearTimeout(timeoutId);
 
-                    if (!res.ok) throw new Error('Network error');
-                    const data = await res.json();
-
+                    const data = await res.json().catch(() => ({}));
                     if (data.session_id) this.currentSessionId = data.session_id;
+                    if (!res.ok) {
+                        const error = new Error(data.message || 'Could not get a response. Please try again.');
+                        error.userMessage = res.status === 503 && data.message ? data.message : null;
+                        throw error;
+                    }
+
+                    this.chats[idx].context_mode = data.context_mode;
+                    this.chats[idx].executed_mode = data.executed_mode;
+                    this.chats[idx].route = data.route;
+                    this.chats[idx].context_status = data.context_status;
+                    this.chats[idx].sources = data.sources ?? [];
+                    this.chats[idx].context_items = data.context_items;
+                    this.chats[idx].elapsed_ms = data.elapsed_ms;
 
                     this.loading = false;
 
@@ -88,6 +125,8 @@
                     this.chats.splice(idx, 1);
                     if (e.name === 'AbortError') {
                         this.errorMessage = 'The request timed out. The server is taking too long — please try again.';
+                    } else if (e.userMessage) {
+                        this.errorMessage = e.userMessage;
                     } else {
                         this.errorMessage = 'Could not get a response. Please try again.';
                     }

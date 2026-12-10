@@ -43,6 +43,7 @@ class ChatController extends Controller
         $validated = $request->validate([
             'message'    => ['required', 'string', 'max:3000'],
             'session_id' => ['nullable', 'string'],
+            'context_mode' => ['sometimes', 'required', 'string', 'in:light,advanced'],
         ]);
 
         $userId = Auth::id();
@@ -63,13 +64,48 @@ class ChatController extends Controller
             ]);
         }
 
-        $aiResponse = $apiClient->sendChatMessage($validated['message'], $userId, $session->session_id);
+        $contextMode = $validated['context_mode'] ?? 'advanced';
+
+        $startedAt = microtime(true);
+        $aiResult = $apiClient->sendChatRequest(
+            $validated['message'],
+            $userId,
+            $session->session_id,
+            $contextMode
+        );
+        $elapsedMs = (int) round((microtime(true) - $startedAt) * 1000);
+
+        if (isset($aiResult['error'])) {
+            // The RAG service saves nothing on failure, so nothing is shown as an answer either.
+            if ($request->expectsJson()) {
+                return response()->json([
+                    'message'      => $aiResult['answer'],
+                    'session_id'   => $session->session_id,
+                    'context_mode' => $contextMode,
+                    'executed_mode' => 'error',
+                ], 503);
+            }
+
+            return redirect()->route('chat.index', ['session' => $session->session_id])
+                ->withErrors(['message' => $aiResult['answer']]);
+        }
+
+        $aiResponse = (string) $aiResult['answer'];
+        $diagnostics = is_array($aiResult['diagnostics'] ?? null) ? $aiResult['diagnostics'] : [];
 
         if ($request->expectsJson()) {
             return response()->json([
                 'session_id'   => $session->session_id,
                 'user_message' => $validated['message'],
                 'ai_response'  => $aiResponse,
+                'context_mode' => $aiResult['context_mode'] ?? $contextMode,
+                'executed_mode' => $diagnostics['executed_mode'] ?? null,
+                'route'        => $diagnostics['route'] ?? null,
+                'context_status' => $diagnostics['status'] ?? null,
+                'retrieved_items' => $aiResult['retrieved_items'] ?? null,
+                'context_items' => $aiResult['context_items'] ?? $diagnostics['context_items'] ?? null,
+                'sources' => $aiResult['full_laws'] ?? [],
+                'elapsed_ms' => $elapsedMs,
             ]);
         }
 
