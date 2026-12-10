@@ -7,6 +7,7 @@ use App\Models\Chat;
 use App\Models\ChatSession;
 use App\Models\ChatSummary;
 use App\Services\BackendApiClient;
+use App\Services\PromptAnalysis\PromptLogSanitizer;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
@@ -85,20 +86,39 @@ class ChatApiController extends Controller
         $validated = $request->validate([
             'user_message' => ['required', 'string', 'max:3000'],
             'chat_id'      => ['nullable', 'integer', 'exists:chats,id'],
+            'context_mode' => ['sometimes', 'required', 'string', 'in:light,advanced'],
         ]);
 
         $session = $this->ownedSession($request, $sessionId);
 
-        $aiResponse = $apiClient->sendChatMessage(
+        $contextMode = $validated['context_mode'] ?? 'advanced';
+        $aiResult = $apiClient->sendChatRequest(
             $validated['user_message'],
             $session->user_id,
-            $sessionId
+            $sessionId,
+            $contextMode
         );
+        if (isset($aiResult['error'])) {
+            return response()->json([
+                'message'      => $aiResult['answer'],
+                'session_id'   => $sessionId,
+                'context_mode' => $contextMode,
+                'executed_mode' => 'error',
+            ], 503);
+        }
+
+        $aiResponse = (string) $aiResult['answer'];
 
         return response()->json([
             'session_id'   => $sessionId,
             'chat_id'      => $validated['chat_id'] ?? null,
             'ai_response'  => $aiResponse,
+            'context_mode' => $aiResult['context_mode'] ?? $contextMode,
+            'executed_mode' => $aiResult['diagnostics']['executed_mode'] ?? null,
+            'retrieved_items' => $aiResult['retrieved_items'] ?? null,
+            'context_items' => $aiResult['context_items'] ?? null,
+            'diagnostics' => $aiResult['diagnostics'] ?? null,
+            'sources'     => $aiResult['full_laws'] ?? [],
         ]);
     }
 
@@ -107,19 +127,23 @@ class ChatApiController extends Controller
      * POST /api/chat/sessions/{session_id}/chats
      * Body: { user_message, ai_response }
      */
-    public function createChat(Request $request, string $sessionId): JsonResponse
+    public function createChat(Request $request, string $sessionId, PromptLogSanitizer $sanitizer): JsonResponse
     {
         $validated = $request->validate([
             'user_message' => ['required', 'string'],
             'ai_response'  => ['required', 'string'],
+            'context_mode' => ['sometimes', 'required', 'string', 'in:light,advanced'],
+            'context_status' => ['sometimes', 'required', 'string', 'max:32'],
+            'context_details' => ['sometimes', 'array:sources,diagnostics'],
+            'context_details.sources' => ['array', 'max:64'],
+            'context_details.diagnostics' => ['array'],
         ]);
 
         $this->ownedSession($request, $sessionId);
 
-        // Idempotency guard: if the web controller already stored this exchange
-        // within the last 2 minutes (same session + same user message), return
-        // the existing record instead of creating a duplicate.
-        $existing = Chat::where('chat_session_id', $sessionId)
+        // A repeated question with an explicit mode is a new answer.
+        $existing = isset($validated['context_mode']) ? null : Chat::where('chat_session_id', $sessionId)
+            ->whereNull('context_mode')
             ->where('user_message', $validated['user_message'])
             ->where('created_at', '>=', now()->subMinutes(2))
             ->first();
@@ -134,17 +158,32 @@ class ChatApiController extends Controller
             ]);
         }
 
-        $chat = Chat::create([
-            'chat_session_id' => $sessionId,
-            'user_message'    => $validated['user_message'],
-            'ai_response'     => $validated['ai_response'],
-        ]);
+        // Prompt data is optional diagnostics: it is sanitised separately and can never cause
+        // the answer itself to be rejected or lost.
+        [$promptMessages, $promptMetadata] = $sanitizer->sanitize(
+            $request->input('llm_prompt_messages'), $request->input('prompt_metadata')
+        );
+        try {
+            $chat = Chat::create($validated + [
+                'chat_session_id' => $sessionId,
+                'llm_prompt_messages' => $promptMessages,
+                'prompt_metadata' => $promptMetadata,
+            ]);
+        } catch (\Throwable $error) {
+            report($error);
+            $chat = Chat::create($validated + [
+                'chat_session_id' => $sessionId,
+                'prompt_metadata' => ['version' => 1, 'capture' => 'failed', 'stage' => 'chat_storage'],
+            ]);
+        }
 
         return response()->json([
             'id'              => $chat->id,
             'chat_session_id' => $chat->chat_session_id,
             'user_message'    => $chat->user_message,
             'ai_response'     => $chat->ai_response,
+            'context_mode'    => $chat->context_mode,
+            'context_status'  => $chat->context_status,
             'created_at'      => $chat->created_at,
         ], 201);
     }
@@ -174,7 +213,7 @@ class ChatApiController extends Controller
         $chats = $session->chats()
             ->where('is_summarized', false)
             ->orderBy('created_at')
-            ->get(['id', 'user_message', 'ai_response', 'is_summarized', 'created_at']);
+            ->get(['id', 'user_message', 'ai_response', 'context_mode', 'context_status', 'is_summarized', 'created_at']);
 
         return response()->json([
             'session_id' => $sessionId,

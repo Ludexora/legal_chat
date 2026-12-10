@@ -1,10 +1,17 @@
 {{-- Ludexora Legal Assistant --}}
 <div class="absolute inset-0 flex min-h-0 flex-col overflow-hidden bg-white"
      x-data="chatInterface({
-         initialChats: @js($chats->map(fn($c)=>['user_message'=>$c->user_message,'ai_response'=>$c->ai_response])->values()),
+         initialChats: @js($chats->map(fn($c) => $c->only(['user_message', 'ai_response', 'context_mode', 'context_status']) + [
+             'sources' => $c->context_details['sources'] ?? [],
+             'executed_mode' => $c->context_details['diagnostics']['executed_mode'] ?? null,
+             'route' => $c->context_details['diagnostics']['route'] ?? null,
+             'context_items' => $c->context_details['diagnostics']['context_items'] ?? null,
+             'elapsed_ms' => $c->context_details['diagnostics']['total_ms'] ?? null,
+         ])->values()),
          storeUrl: '{{ route('chat.store') }}',
          csrfToken: '{{ csrf_token() }}',
          initialSessionId: '{{ $session?->session_id ?? '' }}',
+         initialError: @js($errors->first('message') ?: null),
      })">
 
     {{-- ── Messages ─────────────────────────────────────────────── --}}
@@ -59,8 +66,24 @@
                                  style="background:#050D1A;">
                                 <img src="/images/ludexora-logo.svg" alt="" class="h-7 w-7 object-contain p-0.5">
                             </div>
-                            <div class="lx-prose min-w-0 flex-1 rounded-2xl rounded-tl-sm border border-slate-100 bg-slate-50/80 px-4 py-3 text-[14px] leading-relaxed text-slate-800"
-                                 x-html="renderResponse(chat)"></div>
+                            <div class="min-w-0 flex-1">
+                                <div x-show="chat.context_mode" class="mb-1.5 flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                                    <span class="h-1.5 w-1.5 rounded-full" :class="chat.context_mode === 'advanced' ? 'bg-violet-500' : 'bg-emerald-500'"></span>
+                                    <span x-text="chat.context_mode === 'advanced' ? 'Advanced' : 'Light'"></span>
+                                    <span x-show="contextNote(chat)" x-text="'• ' + contextNote(chat)"
+                                          :class="chat.executed_mode === 'advanced_fallback' ? 'text-amber-600' : ''"></span>
+                                    <span x-show="Number.isFinite(chat.context_items)" x-text="`• ${chat.context_items} context block${chat.context_items === 1 ? '' : 's'}`"></span>
+                                    <span x-show="Number.isFinite(chat.elapsed_ms)" x-text="`• ${(chat.elapsed_ms / 1000).toFixed(1)}s`"></span>
+                                </div>
+                                <div class="lx-prose rounded-2xl rounded-tl-sm border border-slate-100 bg-slate-50/80 px-4 py-3 text-[14px] leading-relaxed text-slate-800"
+                                     x-html="renderResponse(chat)"></div>
+                                <details x-show="!chat.typing && chat.sources?.some(source => source.source_id)" class="mt-2 text-xs text-slate-600">
+                                    <summary class="cursor-pointer">Evidence supplied</summary>
+                                    <template x-for="source in (chat.sources ?? []).filter(source => source.source_id)" :key="source.source_id">
+                                        <p class="mt-2 whitespace-pre-wrap break-words" x-text="'[' + source.source_id + '] ' + source.text"></p>
+                                    </template>
+                                </details>
+                            </div>
                         </div>
                     </div>
                 </template>
@@ -85,6 +108,24 @@
 
         <form class="mx-auto max-w-2xl" @submit.prevent="submitMessage">
             @csrf
+            <div class="mb-2 flex items-center justify-between gap-3">
+                <div class="inline-flex rounded-xl border border-slate-200 bg-slate-50 p-1" role="group" aria-label="Answer context mode">
+                    <button type="button" @click="setContextMode('light')"
+                            :aria-pressed="contextMode === 'light'"
+                            class="rounded-lg px-3 py-1.5 text-[11px] font-semibold transition-all"
+                            :class="contextMode === 'light' ? 'bg-white text-emerald-700 shadow-sm ring-1 ring-slate-200' : 'text-slate-400 hover:text-slate-600'">
+                        Light
+                    </button>
+                    <button type="button" @click="setContextMode('advanced')"
+                            :aria-pressed="contextMode === 'advanced'"
+                            class="rounded-lg px-3 py-1.5 text-[11px] font-semibold transition-all"
+                            :class="contextMode === 'advanced' ? 'bg-white text-violet-700 shadow-sm ring-1 ring-slate-200' : 'text-slate-400 hover:text-slate-600'">
+                        Advanced
+                    </button>
+                </div>
+                <p class="text-right text-[10px] leading-tight text-slate-400"
+                   x-text="contextMode === 'advanced' ? 'RAG + current full provisions from MySQL' : 'Retrieved RAG chunks only'"></p>
+            </div>
             <div class="flex items-end gap-2 rounded-2xl border border-slate-200 bg-slate-50 px-3 py-2 shadow-sm transition-all focus-within:border-blue-300 focus-within:bg-white focus-within:shadow-[0_4px_20px_-6px_rgba(59,130,246,.2)]">
                 <textarea
                     name="message" rows="1"

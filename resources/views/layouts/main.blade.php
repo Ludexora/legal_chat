@@ -86,6 +86,15 @@
                     </svg>
                     <span class="font-medium">Browse Laws</span>
                 </a>
+                @can('view-prompt-analysis')
+                <a href="{{ route('prompt-analysis.index') }}"
+                   class="lx-nav-link flex items-center gap-2.5 rounded-lg px-3 py-2 text-[13px] text-blue-100/65 {{ request()->routeIs('prompt-analysis.*') ? 'active' : '' }}">
+                    <svg class="h-4 w-4 shrink-0 text-blue-400/80" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M9 17v-6m4 6V7m4 10v-3M5 21h14a2 2 0 002-2V5a2 2 0 00-2-2H5a2 2 0 00-2 2v14a2 2 0 002 2z"/>
+                    </svg>
+                    <span class="font-medium">Prompt Analysis</span>
+                </a>
+                @endcan
             </nav>
 
             {{-- Chat history --}}

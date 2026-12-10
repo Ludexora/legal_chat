@@ -2,6 +2,8 @@
 
 namespace App\Providers;
 
+use App\Models\User;
+use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\ServiceProvider;
 
 class AppServiceProvider extends ServiceProvider
@@ -19,6 +21,11 @@ class AppServiceProvider extends ServiceProvider
      */
     public function boot(): void
     {
-        //
+        Gate::define('view-prompt-analysis', function (User $user): bool {
+            $allowed = config('prompt_analysis.allowed_emails', []);
+
+            return (bool) config('prompt_analysis.enabled')
+                && ($allowed === [] || in_array(strtolower($user->email), array_map('strtolower', $allowed), true));
+        });
     }
 }
